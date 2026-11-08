@@ -4,7 +4,7 @@ from django.contrib import admin, messages
 from django.core.management import call_command
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import path, reverse
-from .models import Tenant, RoadmapItem, InstanciaWhatsApp, Pagador, ProdutoPreco
+from .models import Tenant, RoadmapItem, InstanciaWhatsApp, Pagador, ProdutoPreco, ConfiguracaoCobranca
 
 admin.site.site_header = 'ADMSTUDIO - Administração'
 admin.site.site_title = 'ADMSTUDIO'
@@ -117,24 +117,51 @@ class RoadmapItemAdmin(admin.ModelAdmin):
     ordering = ('fase', 'ordem')
 
 
+@admin.register(ConfiguracaoCobranca)
+class ConfiguracaoCobrancaAdmin(admin.ModelAdmin):
+    """Uma única linha: escolhe o gateway padrão (Efí ou Asaas) das novas cobranças."""
+    list_display = ('__str__',)
+
+    def has_add_permission(self, request):
+        return not ConfiguracaoCobranca.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Pagador)
 class PagadorAdmin(admin.ModelAdmin):
-    list_display = ('nome', 'cpf_cnpj', 'status_cobranca', 'forma_pagamento', 'valor_atual', 'teste_ate', 'data_vencimento')
-    list_filter = ('status_cobranca', 'forma_pagamento')
+    list_display = ('nome', 'cpf_cnpj', 'status_cobranca', 'gateway', 'gateway_cobranca', 'forma_pagamento',
+                    'valor_atual', 'teste_ate', 'data_vencimento')
+    list_filter = ('status_cobranca', 'gateway', 'gateway_cobranca', 'forma_pagamento')
     search_fields = ('nome', 'cpf_cnpj', 'email')
-    readonly_fields = ('valor_atual', 'efi_plano_id', 'efi_assinatura_id', 'status_cobranca', 'link_boleto', 'linha_digitavel')
-    actions = ['acao_gerar_boleto']
+    readonly_fields = ('valor_atual', 'efi_plano_id', 'efi_assinatura_id', 'asaas_customer_id',
+                       'asaas_assinatura_id', 'gateway_cobranca', 'status_cobranca', 'link_boleto',
+                       'linha_digitavel')
+    actions = ['acao_gerar_boleto', 'acao_usar_efi', 'acao_usar_asaas', 'acao_usar_padrao']
 
     @admin.action(description='Gerar boleto (cancela o anterior e cobra o valor total atual)')
     def acao_gerar_boleto(self, request, queryset):
         from cobranca.servico import gerar_cobranca
-        from cobranca.efi import EfiError
+        from cobranca.erros import GatewayError
         for pagador in queryset:
             try:
                 gerar_cobranca(pagador)
                 messages.success(request, f'{pagador.nome}: boleto gerado.')
-            except (EfiError, ValueError) as exc:
+            except (GatewayError, ValueError) as exc:
                 messages.error(request, f'{pagador.nome}: {exc}')
+
+    @admin.action(description='Definir gateway: Efí (vale a partir do próximo boleto)')
+    def acao_usar_efi(self, request, queryset):
+        queryset.update(gateway='efi')
+
+    @admin.action(description='Definir gateway: Asaas (vale a partir do próximo boleto)')
+    def acao_usar_asaas(self, request, queryset):
+        queryset.update(gateway='asaas')
+
+    @admin.action(description='Definir gateway: usar o padrão do sistema')
+    def acao_usar_padrao(self, request, queryset):
+        queryset.update(gateway='')
 
 
 @admin.register(ProdutoPreco)

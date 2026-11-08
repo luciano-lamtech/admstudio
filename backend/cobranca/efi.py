@@ -10,10 +10,12 @@ import urllib.request
 
 from django.conf import settings
 
+from .erros import GatewayError
+
 _token = {'valor': None, 'expira_em': 0.0}
 
 
-class EfiError(Exception):
+class EfiError(GatewayError):
     pass
 
 

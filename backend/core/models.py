@@ -53,6 +53,36 @@ class ProdutoPreco(models.Model):
         return f'{self.nome}: R$ {self.valor}'
 
 
+class ConfiguracaoCobranca(models.Model):
+    """
+    Configuração única (uma linha) da cobrança da plataforma.
+    O gateway padrão vale para todos os pagadores que não têm gateway próprio definido.
+    """
+    GATEWAY_CHOICES = (('efi', 'Efí'), ('asaas', 'Asaas'))
+
+    gateway_padrao = models.CharField(
+        max_length=10, choices=GATEWAY_CHOICES, default='efi',
+        help_text='Gateway usado nas NOVAS cobranças. Cobranças já emitidas continuam no gateway de origem.',
+    )
+
+    class Meta:
+        db_table = 'configuracao_cobranca'
+        verbose_name = 'Configuração de cobrança'
+        verbose_name_plural = 'Configuração de cobrança'
+
+    def save(self, *args, **kwargs):
+        self.pk = 1  # sempre uma única linha
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def atual(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def __str__(self):
+        return f'Gateway padrão: {self.get_gateway_padrao_display()}'
+
+
 class Pagador(models.Model):
     """
     Quem paga a mensalidade. Um pagador pode ter vários CPFs/CNPJs (assinantes)
@@ -66,6 +96,7 @@ class Pagador(models.Model):
         ('inativo', 'Inativo'),
     )
     FORMA_CHOICES = (('boleto', 'Boleto'), ('cartao', 'Cartão'))
+    GATEWAY_CHOICES = (('', 'Padrão do sistema'),) + ConfiguracaoCobranca.GATEWAY_CHOICES
 
     nome = models.CharField(max_length=150)
     cpf_cnpj = models.CharField(max_length=18, unique=True)
@@ -87,6 +118,15 @@ class Pagador(models.Model):
     valor_atual = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     efi_plano_id = models.CharField(max_length=30, blank=True)
     efi_assinatura_id = models.CharField(max_length=30, blank=True)
+    asaas_customer_id = models.CharField(max_length=40, blank=True)
+    asaas_assinatura_id = models.CharField(max_length=40, blank=True)
+    # Gateway escolhido para as NOVAS cobranças deste pagador (vazio = padrão do sistema)
+    gateway = models.CharField(
+        max_length=10, choices=GATEWAY_CHOICES, blank=True, default='',
+        help_text='Vazio = usa o gateway padrão (Configuração de cobrança). Vale a partir do próximo boleto gerado.',
+    )
+    # Gateway onde a cobrança em aberto foi emitida (é nele que o pagamento é consultado)
+    gateway_cobranca = models.CharField(max_length=10, blank=True, default='')
     # Último boleto gerado na Efí (para a tela "Minha assinatura" mostrar o link de pagamento)
     link_boleto = models.CharField(max_length=500, blank=True)
     linha_digitavel = models.CharField(max_length=120, blank=True)
@@ -113,6 +153,23 @@ class Pagador(models.Model):
         if self.status_cobranca == 'teste' and self.teste_ate and self.teste_ate < timezone.localdate():
             return 'vencido'
         return self.status_cobranca
+
+    @property
+    def gateway_da_cobranca(self):
+        """Gateway que guarda a cobrança em aberto ('' se não há). Cobranças antigas eram da Efí."""
+        return self.gateway_cobranca or ('efi' if self.efi_assinatura_id else '')
+
+    @property
+    def assinatura_externa_id(self):
+        if self.gateway_da_cobranca == 'asaas':
+            return self.asaas_assinatura_id
+        if self.gateway_da_cobranca == 'efi':
+            return self.efi_assinatura_id
+        return ''
+
+    @property
+    def tem_assinatura_externa(self):
+        return bool(self.assinatura_externa_id)
 
     @property
     def bloqueado(self):

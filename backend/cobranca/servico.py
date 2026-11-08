@@ -13,8 +13,9 @@ from django.utils import timezone
 from authentication.utils import register_tenant_connection
 from core.models import Pagador
 from negocio.models import UnidadeNegocio
-from . import efi
 from core.models import ProdutoPreco
+from .gateways import digitos as _digitos
+from .gateways import gateway_para_novas_cobrancas, mais_um_mes as _mais_um_mes, obter_gateway
 
 DIAS_AVISO_ANTES_TESTE = 5          # e-mail avisando o fim do teste
 DIAS_PARA_DEVEDOR = 1               # 1 dia de atraso: devedor
@@ -23,18 +24,6 @@ DIAS_PARA_INATIVO = 30              # 30 dias de atraso: inativo (login bloquead
 
 def _hoje():
     return timezone.localdate()
-
-
-def _mais_um_mes(data):
-    """Soma um mês à data (dia 31 vira o último dia do mês seguinte, se preciso)."""
-    import calendar
-    mes = data.month % 12 + 1
-    ano = data.year + (1 if data.month == 12 else 0)
-    return data.replace(year=ano, month=mes, day=min(data.day, calendar.monthrange(ano, mes)[1]))
-
-
-def _digitos(texto):
-    return re.sub(r'\D', '', texto or '')
 
 
 def precos():
@@ -64,115 +53,50 @@ def valor_pagador(pagador):
     return total
 
 
-def _cliente_efi(pagador):
-    doc = _digitos(pagador.cpf_cnpj)
-    cliente = {
-        'name': pagador.nome,
-        'email': pagador.email,
-        'phone_number': _digitos(pagador.telefone),
-        'address': {
-            'street': pagador.rua,
-            'number': pagador.numero,
-            'neighborhood': pagador.bairro,
-            'zipcode': _digitos(pagador.cep),
-            'city': pagador.cidade,
-            'complement': pagador.complemento,
-            'state': pagador.uf,
-        },
-    }
-    if len(doc) == 14:
-        cliente['juridical_person'] = {'corporate_name': pagador.nome, 'cnpj': doc}
-    else:
-        cliente['cpf'] = doc
-    return cliente
-
-
 def cancelar_cobranca(pagador):
-    if pagador.efi_assinatura_id:
-        try:
-            efi.chamar('PUT', f'/v1/subscription/{pagador.efi_assinatura_id}/cancel')
-        except efi.EfiError:
-            pass  # já cancelada ou expirada na Efí: segue para a nova cobrança
-        pagador.efi_assinatura_id = ''
-        pagador.save(update_fields=['efi_assinatura_id'])
+    """Cancela a assinatura em aberto, no gateway onde ela foi emitida."""
+    if not pagador.tem_assinatura_externa:
+        return
+    obter_gateway(pagador.gateway_da_cobranca).cancelar(pagador)
+    pagador.gateway_cobranca = ''
+    pagador.save(update_fields=['gateway_cobranca'])
 
 
 def gerar_cobranca(pagador):
-    """Cancela a cobrança anterior (se houver) e gera uma nova com o valor total atual."""
+    """
+    Cancela a cobrança anterior (se houver, no gateway dela) e gera uma nova com o valor
+    total atual, no gateway escolhido para o pagador (ou o padrão do sistema).
+    """
     total = valor_pagador(pagador)
     if total <= 0:
         raise ValueError('Nenhum assinante ativo para cobrar.')
 
+    gateway = gateway_para_novas_cobrancas(pagador)  # valida antes de cancelar a anterior
     cancelar_cobranca(pagador)
 
-    if not pagador.efi_plano_id:
-        plano = efi.chamar('POST', '/v1/plan', {
-            'name': f'ADMSTUDIO {pagador.nome}'[:100],
-            'interval': 1,
-            'repeats': None,
-        })
-        pagador.efi_plano_id = str(plano['plan_id'])
-
-    assinatura = efi.chamar('POST', f'/v1/plan/{pagador.efi_plano_id}/subscription', {
-        'items': [{'name': 'ADMSTUDIO - Mensalidade', 'value': int(total * 100), 'amount': 1}],
-    })
-    assinatura_id = str(assinatura['subscription_id'])
-    _registrar_notificacao(assinatura_id, pagador)
-
     vencimento = _hoje() + timedelta(days=10)
-    boleto = efi.chamar('POST', f'/v1/subscription/{assinatura_id}/pay', {
-        'payment': {
-            'banking_billet': {
-                'customer': _cliente_efi(pagador),
-                'expire_at': vencimento.isoformat(),
-                'message': 'Mensalidade ADMSTUDIO',
-            },
-        },
-    })
+    emissao = gateway.emitir(pagador, total, vencimento)
 
     # Quem está com o acesso restrito (teste vencido ou inativo) continua restrito
     # até o pagamento ser confirmado; só o "pago" libera (ver sincronizar_pagador).
     situacao_anterior = pagador.status_efetivo()
-    link, linha = _dados_boleto(boleto)
 
-    pagador.efi_assinatura_id = assinatura_id
+    pagador.gateway_cobranca = gateway.nome
     pagador.valor_atual = total
     pagador.forma_pagamento = 'boleto'
     pagador.status_cobranca = situacao_anterior if situacao_anterior in ('vencido', 'inativo') else 'ativo'
     pagador.data_vencimento = vencimento
-    pagador.link_boleto = link
-    pagador.linha_digitavel = linha
-    pagador.save(update_fields=['efi_plano_id', 'efi_assinatura_id', 'valor_atual',
-                                'forma_pagamento', 'status_cobranca', 'data_vencimento',
-                                'link_boleto', 'linha_digitavel'])
-    return boleto
-
-
-def _dados_boleto(boleto):
-    """Link (PDF) e código de barras do boleto, na resposta de /subscription/{id}/pay."""
-    boleto = boleto or {}
-    pdf = boleto.get('pdf') or {}
-    link = pdf.get('charge') or boleto.get('link') or boleto.get('billet_link') or ''
-    return link, boleto.get('barcode') or ''
-
-
-def _registrar_notificacao(assinatura_id, pagador):
-    """Pede à Efí para avisar o nosso webhook quando o boleto for pago."""
-    if not settings.EFI_WEBHOOK_URL:
-        return
-    try:
-        efi.chamar('PUT', f'/v1/subscription/{assinatura_id}/metadata', {
-            'custom_id': f'pagador-{pagador.pk}',
-            'notification_url': settings.EFI_WEBHOOK_URL,
-        })
-    except efi.EfiError:
-        pass  # sem webhook, o ciclo diário e o botão "verificar pagamento" ainda confirmam
+    pagador.link_boleto = emissao.link
+    pagador.linha_digitavel = emissao.linha_digitavel
+    pagador.save(update_fields=['gateway_cobranca', 'valor_atual', 'forma_pagamento', 'status_cobranca',
+                                'data_vencimento', 'link_boleto', 'linha_digitavel'])
+    return emissao
 
 
 def boleto_vigente(pagador):
     """True se já existe um boleto em aberto, dentro do vencimento, que pode ser reaproveitado."""
     return bool(
-        pagador.efi_assinatura_id and pagador.link_boleto
+        pagador.tem_assinatura_externa and pagador.link_boleto
         and pagador.data_vencimento and pagador.data_vencimento >= _hoje()
     )
 
@@ -218,22 +142,19 @@ def _avisar_mudanca(pagador, novo):
 
 def sincronizar_pagador(pagador):
     """
-    Consulta a Efí e atualiza o status: ativo, devedor (1 dia) ou inativo (30 dias).
+    Consulta o gateway da cobrança atual (Efí ou Asaas) e atualiza o status: ativo, devedor (1 dia) ou inativo (30 dias).
     Pagamento confirmado libera o acesso e garante mais um mês de uso.
     """
-    dados = efi.chamar('GET', f'/v1/subscription/{pagador.efi_assinatura_id}')
-    historico = sorted(dados.get('history') or [], key=lambda h: str(h.get('created_at', '')))
-    ultima = historico[-1] if historico else {}
+    situacao = obter_gateway(pagador.gateway_da_cobranca).consultar(pagador)
     anterior = pagador.status_cobranca
     hoje = _hoje()
 
-    if ultima.get('status') == 'paid':
+    if situacao.pago:
         novo = 'ativo'
-        proximo = dados.get('next_expire_at')
-        if proximo:
-            pagador.data_vencimento = date.fromisoformat(proximo[:10])
+        if situacao.proximo_vencimento:
+            pagador.data_vencimento = situacao.proximo_vencimento
         elif anterior != 'ativo' or not pagador.data_vencimento:
-            # A Efí não informou a próxima cobrança: garante um mês de uso.
+            # O gateway não informou a próxima cobrança: garante um mês de uso.
             # Quem estava restrito (teste vencido / inativo) ganha um mês a contar de hoje;
             # nos demais casos, a contar do vencimento do boleto pago (se ainda não passou).
             if anterior in ('teste', 'vencido', 'inativo') or not pagador.data_vencimento:
@@ -275,14 +196,14 @@ def executar_ciclo():
                         and pagador.teste_ate - timedelta(days=DIAS_AVISO_ANTES_TESTE) <= hoje):
                     avisar_fim_teste(pagador)
                 resultado.append((pagador.nome, 'em teste'))
-            elif situacao == 'vencido' and not pagador.efi_assinatura_id:
+            elif situacao == 'vencido' and not pagador.tem_assinatura_externa:
                 # teste acabou: gera o boleto (a pessoa fica restrita à tela de assinatura até pagar)
                 if pagador.forma_pagamento == 'boleto':
                     gerar_cobranca(pagador)
                     resultado.append((pagador.nome, 'boleto gerado'))
                 else:
                     resultado.append((pagador.nome, 'teste vencido'))
-            elif pagador.efi_assinatura_id:
+            elif pagador.tem_assinatura_externa:
                 novo = sincronizar_pagador(pagador)
                 resultado.append((pagador.nome, novo))
             else:
@@ -327,7 +248,7 @@ def atualizar_cobranca(tenant):
     if tenant is None or tenant.pagador_id is None:
         return None
     pagador = tenant.pagador
-    if not pagador.efi_assinatura_id:
+    if not pagador.tem_assinatura_externa:
         return None  # ainda em teste: o valor será calculado quando o boleto for gerado
     return gerar_cobranca(pagador)
 
@@ -346,6 +267,6 @@ def vincular_ao_pagador(tenant, cpf_responsavel):
     )
     tenant.pagador = pagador
     tenant.save(update_fields=['pagador'])
-    if not criado and pagador.efi_assinatura_id:
+    if not criado and pagador.tem_assinatura_externa:
         gerar_cobranca(pagador)
     return pagador, criado

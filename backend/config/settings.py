@@ -21,6 +21,13 @@ EFI_CLIENT_SECRET = config('EFI_CLIENT_SECRET', default='')
 EFI_AMBIENTE = config('EFI_AMBIENTE', default='homologacao')
 # URL pública (https) que a Efí avisa quando um boleto é pago. Ex: https://SEU-DOMINIO/api/cobranca/webhook-efi/
 EFI_WEBHOOK_URL = config('EFI_WEBHOOK_URL', default='')
+# Asaas (cobranças). ASAAS_AMBIENTE: sandbox | producao
+ASAAS_API_KEY = config('ASAAS_API_KEY', default='')
+ASAAS_AMBIENTE = config('ASAAS_AMBIENTE', default='sandbox')
+# Opcional: força outra URL base da API (se vazio, usa a do ambiente)
+ASAAS_BASE_URL = config('ASAAS_BASE_URL', default='')
+# Token de autenticação do webhook (o mesmo cadastrado no painel da Asaas; chega no header asaas-access-token)
+ASAAS_WEBHOOK_TOKEN = config('ASAAS_WEBHOOK_TOKEN', default='')
 # Segredo que autoriza o n8n a disparar o ciclo diário de cobrança (X-Ciclo-Token)
 CICLO_SECRET = config('CICLO_SECRET', default='')
 
