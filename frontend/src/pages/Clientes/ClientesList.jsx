@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import axiosClient from '../../api/axiosClient';
@@ -12,7 +12,14 @@ const STATUS_INFO = {
 
 const CLIENTE_VAZIO = {
   nome: '', cpf_cnpj: '', telefone: '', email: '', data_nascimento: '',
-  sexo: '', token: '', endereco: '', observacoes: '', status: 'ativo',
+  sexo: '', token: '', cep: '', endereco: '', numero: '', complemento: '',
+  bairro: '', cidade: '', uf: '', observacoes: '', status: 'ativo',
+};
+
+const soDigitos = (v) => (v || '').replace(/\D/g, '');
+const formatarCep = (v) => {
+  const d = soDigitos(v).slice(0, 8);
+  return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
 };
 
 export default function ClientesList() {
@@ -27,6 +34,9 @@ export default function ClientesList() {
   const [editandoId, setEditandoId] = useState(null);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
+  const [buscandoCep, setBuscandoCep] = useState(false);
+  const [erroCep, setErroCep] = useState('');
+  const numeroRef = useRef(null);
 
   async function carregar() {
     const res = await axiosClient.get('/clientes/', { params: { search: busca || undefined } });
@@ -44,14 +54,52 @@ export default function ClientesList() {
     setForm(CLIENTE_VAZIO);
     setEditandoId(null);
     setErro('');
+    setErroCep('');
     setMostrarForm(true);
   }
 
   function editar(cliente) {
-    setForm({ ...CLIENTE_VAZIO, ...cliente, data_nascimento: cliente.data_nascimento || '' });
+    setForm({
+      ...CLIENTE_VAZIO, ...cliente,
+      data_nascimento: cliente.data_nascimento || '',
+      cep: formatarCep(cliente.cep),
+    });
     setEditandoId(cliente.id);
     setErro('');
+    setErroCep('');
     setMostrarForm(true);
+  }
+
+  async function buscarEnderecoPorCep(digitos) {
+    setBuscandoCep(true);
+    setErroCep('');
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${digitos}/json/`);
+      const dados = await res.json();
+      if (dados.erro) {
+        setErroCep('CEP não encontrado. Preencha o endereço manualmente.');
+        return;
+      }
+      setForm((f) => ({
+        ...f,
+        endereco: (dados.logradouro || f.endereco || '').toUpperCase(),
+        bairro: (dados.bairro || f.bairro || '').toUpperCase(),
+        cidade: (dados.localidade || f.cidade || '').toUpperCase(),
+        uf: (dados.uf || f.uf || '').toUpperCase(),
+      }));
+      setTimeout(() => numeroRef.current?.focus(), 0);
+    } catch {
+      setErroCep('Não foi possível consultar o CEP. Preencha manualmente.');
+    } finally {
+      setBuscandoCep(false);
+    }
+  }
+
+  function mudarCep(valor) {
+    const digitos = soDigitos(valor).slice(0, 8);
+    setForm((f) => ({ ...f, cep: formatarCep(digitos) }));
+    setErroCep('');
+    if (digitos.length === 8) buscarEnderecoPorCep(digitos);
   }
 
   async function salvar(e) {
@@ -59,7 +107,12 @@ export default function ClientesList() {
     setErro('');
     setSalvando(true);
     try {
-      const payload = { ...form, data_nascimento: form.data_nascimento || null };
+      const payload = {
+        ...form,
+        data_nascimento: form.data_nascimento || null,
+        cep: soDigitos(form.cep),
+        telefone: soDigitos(form.telefone),
+      };
       if (editandoId) {
         await axiosClient.put(`/clientes/${editandoId}/`, payload);
       } else {
@@ -198,8 +251,9 @@ export default function ClientesList() {
                     </div>
                     <div className="col-md-6">
                       <label className="form-label small">Telefone</label>
-                      <input className="form-control" required value={form.telefone}
-                        onChange={(e) => setForm({ ...form, telefone: e.target.value })} />
+                      <input className="form-control" required type="tel" inputMode="numeric"
+                        placeholder="ddd+numero" maxLength={11} value={form.telefone}
+                        onChange={(e) => setForm({ ...form, telefone: soDigitos(e.target.value).slice(0, 11) })} />
                     </div>
                   </div>
 
@@ -233,10 +287,56 @@ export default function ClientesList() {
                     </div>
                   </div>
 
-                  <div className="mb-2">
-                    <label className="form-label small">Endereço</label>
-                    <input className="form-control" value={form.endereco || ''}
-                      onChange={(e) => setForm({ ...form, endereco: e.target.value })} />
+                  <div className="row g-2 mb-2">
+                    <div className="col-md-4">
+                      <label className="form-label small fw-semibold">
+                        CEP {buscandoCep && <span className="spinner-border spinner-border-sm ms-1"></span>}
+                      </label>
+                      <input className="form-control fw-semibold" inputMode="numeric" placeholder="00000-000"
+                        maxLength={9} value={form.cep || ''}
+                        style={{ backgroundColor: '#FFF176', borderColor: '#F9A825', borderWidth: 2 }}
+                        onChange={(e) => mudarCep(e.target.value)} />
+                      {erroCep
+                        ? <div className="form-text text-danger">{erroCep}</div>
+                        : <div className="form-text">Digite o CEP para preencher o endereço.</div>}
+                    </div>
+                    <div className="col-md-8">
+                      <label className="form-label small">Rua</label>
+                      <input className="form-control" maxLength={200} value={form.endereco || ''}
+                        onChange={(e) => setForm({ ...form, endereco: e.target.value })} />
+                    </div>
+                  </div>
+
+                  <div className="row g-2 mb-2">
+                    <div className="col-md-4">
+                      <label className="form-label small">Número</label>
+                      <input ref={numeroRef} className="form-control" maxLength={10} value={form.numero || ''}
+                        onChange={(e) => setForm({ ...form, numero: e.target.value })} />
+                    </div>
+                    <div className="col-md-8">
+                      <label className="form-label small">Complemento</label>
+                      <input className="form-control" maxLength={60} placeholder="Apto, bloco, casa..."
+                        value={form.complemento || ''}
+                        onChange={(e) => setForm({ ...form, complemento: e.target.value })} />
+                    </div>
+                  </div>
+
+                  <div className="row g-2 mb-2">
+                    <div className="col-md-5">
+                      <label className="form-label small">Bairro</label>
+                      <input className="form-control" maxLength={100} value={form.bairro || ''}
+                        onChange={(e) => setForm({ ...form, bairro: e.target.value })} />
+                    </div>
+                    <div className="col-md-5">
+                      <label className="form-label small">Cidade</label>
+                      <input className="form-control" maxLength={100} value={form.cidade || ''}
+                        onChange={(e) => setForm({ ...form, cidade: e.target.value })} />
+                    </div>
+                    <div className="col-md-2">
+                      <label className="form-label small">UF</label>
+                      <input className="form-control" maxLength={2} value={form.uf || ''}
+                        onChange={(e) => setForm({ ...form, uf: e.target.value.toUpperCase().slice(0, 2) })} />
+                    </div>
                   </div>
 
                   <div className="mb-2">
