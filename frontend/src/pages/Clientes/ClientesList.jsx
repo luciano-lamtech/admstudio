@@ -296,9 +296,7 @@ export default function ClientesList() {
                         maxLength={9} value={form.cep || ''}
                         style={{ backgroundColor: '#FFF176', borderColor: '#F9A825', borderWidth: 2 }}
                         onChange={(e) => mudarCep(e.target.value)} />
-                      {erroCep
-                        ? <div className="form-text text-danger">{erroCep}</div>
-                        : <div className="form-text">Digite o CEP para preencher o endereço.</div>}
+                      {erroCep && <div className="form-text text-danger">{erroCep}</div>}
                     </div>
                     <div className="col-md-8">
                       <label className="form-label small">Rua</label>
