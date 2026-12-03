@@ -70,6 +70,19 @@ export default function ClientesList() {
     setMostrarForm(true);
   }
 
+  // Campos em MAIÚSCULAS (e e-mail em minúsculas), sem o cursor pular para o fim ao editar no meio do texto.
+  function mudarTexto(campo, caixa = 'upper') {
+    return (e) => {
+      const el = e.target;
+      const pos = el.selectionStart;
+      const valor = caixa === 'lower' ? el.value.toLowerCase() : el.value.toUpperCase();
+      setForm((f) => ({ ...f, [campo]: valor }));
+      requestAnimationFrame(() => {
+        try { el.setSelectionRange(pos, pos); } catch { /* campos sem seleção (ex.: e-mail) */ }
+      });
+    };
+  }
+
   async function buscarEnderecoPorCep(digitos) {
     setBuscandoCep(true);
     setErroCep('');
@@ -230,7 +243,7 @@ export default function ClientesList() {
                     <div className="col-md-8">
                       <label className="form-label small">Nome</label>
                       <input className="form-control" required value={form.nome}
-                        onChange={(e) => setForm({ ...form, nome: e.target.value })} />
+                        style={{ textTransform: 'uppercase' }} onChange={mudarTexto('nome')} />
                     </div>
                     <div className="col-md-4">
                       <label className="form-label small">Status</label>
@@ -261,7 +274,7 @@ export default function ClientesList() {
                     <div className="col-md-6">
                       <label className="form-label small">E-mail</label>
                       <input type="email" className="form-control" value={form.email || ''}
-                        onChange={(e) => setForm({ ...form, email: e.target.value })} />
+                        style={{ textTransform: 'lowercase' }} onChange={mudarTexto('email', 'lower')} />
                     </div>
                     <div className="col-md-6">
                       <label className="form-label small">Data de Nascimento</label>
@@ -301,7 +314,7 @@ export default function ClientesList() {
                     <div className="col-md-8">
                       <label className="form-label small">Rua</label>
                       <input className="form-control" maxLength={200} value={form.endereco || ''}
-                        onChange={(e) => setForm({ ...form, endereco: e.target.value })} />
+                        style={{ textTransform: 'uppercase' }} onChange={mudarTexto('endereco')} />
                     </div>
                   </div>
 
@@ -315,7 +328,7 @@ export default function ClientesList() {
                       <label className="form-label small">Complemento</label>
                       <input className="form-control" maxLength={60} placeholder="Apto, bloco, casa..."
                         value={form.complemento || ''}
-                        onChange={(e) => setForm({ ...form, complemento: e.target.value })} />
+                        style={{ textTransform: 'uppercase' }} onChange={mudarTexto('complemento')} />
                     </div>
                   </div>
 
@@ -323,24 +336,24 @@ export default function ClientesList() {
                     <div className="col-md-5">
                       <label className="form-label small">Bairro</label>
                       <input className="form-control" maxLength={100} value={form.bairro || ''}
-                        onChange={(e) => setForm({ ...form, bairro: e.target.value })} />
+                        style={{ textTransform: 'uppercase' }} onChange={mudarTexto('bairro')} />
                     </div>
                     <div className="col-md-5">
                       <label className="form-label small">Cidade</label>
                       <input className="form-control" maxLength={100} value={form.cidade || ''}
-                        onChange={(e) => setForm({ ...form, cidade: e.target.value })} />
+                        style={{ textTransform: 'uppercase' }} onChange={mudarTexto('cidade')} />
                     </div>
                     <div className="col-md-2">
                       <label className="form-label small">UF</label>
                       <input className="form-control" maxLength={2} value={form.uf || ''}
-                        onChange={(e) => setForm({ ...form, uf: e.target.value.toUpperCase().slice(0, 2) })} />
+                        style={{ textTransform: 'uppercase' }} onChange={mudarTexto('uf')} />
                     </div>
                   </div>
 
                   <div className="mb-2">
                     <label className="form-label small">Observações</label>
                     <textarea className="form-control" rows="2" value={form.observacoes || ''}
-                      onChange={(e) => setForm({ ...form, observacoes: e.target.value })} />
+                      style={{ textTransform: 'uppercase' }} onChange={mudarTexto('observacoes')} />
                   </div>
                 </div>
                 <div className="modal-footer">
